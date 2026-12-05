@@ -1,219 +1,263 @@
+"""E-Commerce Business Intelligence Dashboard (Olist, 2016-2018).
 
-import streamlit as st
-import pandas as pd
+Reads the pre-computed CSV files in /outputs, so no database is needed.
+Run locally:  streamlit run dashboard/app.py
+"""
+
 from pathlib import Path
 
-# Project paths
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUTS = ROOT / "outputs"
 
-# Page configuration
+# Figures that come from the notebook / SQL analysis but are not in the CSVs.
+# Update these if you re-export the CSVs with the extra columns.
+NOTEBOOK_INSIGHTS = {
+    "repeat_avg_spend": 308.53,
+    "onetime_avg_spend": 160.73,
+    "repeat_revenue_share": 5.6,
+    "late_review_score": 2.57,
+    "ontime_review_score": 4.29,
+}
+
 st.set_page_config(
     page_title="E-Commerce Business Intelligence",
     page_icon="📊",
-    layout="wide"
-)
-
-st.title("E-Commerce Business Intelligence Dashboard")
-st.caption(
-    "Business analytics using the Olist Brazilian E-Commerce dataset (2016–2018)"
+    layout="wide",
 )
 
 
-# Load CSV files
+# ---------------------------------------------------------------- data
 @st.cache_data
 def load_data():
-    customer = pd.read_csv(OUTPUTS / "customer_summary.csv")
     monthly = pd.read_csv(OUTPUTS / "monthly_revenue.csv")
     categories = pd.read_csv(OUTPUTS / "sql_category_analysis.csv")
+    customers = pd.read_csv(OUTPUTS / "customer_summary.csv")
     delivery = pd.read_csv(OUTPUTS / "sql_delivery_analysis.csv")
 
-    return customer, monthly, categories, delivery
+    # 2016 has only 3 tiny months (and a gap), which makes growth % meaningless.
+    monthly = monthly.drop(columns=["mom_growth_pct"], errors="ignore")
+    monthly["month_dt"] = pd.to_datetime(monthly["month"] + "-01")
+    return monthly, categories, customers, delivery
+
+
+def fmt_money(value: float) -> str:
+    """Format Brazilian reais compactly: R$15.42M / R$420K."""
+    if value >= 1_000_000:
+        return f"R${value / 1_000_000:.2f}M"
+    if value >= 1_000:
+        return f"R${value / 1_000:.0f}K"
+    return f"R${value:,.0f}"
 
 
 try:
-    customer, monthly, categories, delivery = load_data()
+    monthly, categories, customers, delivery = load_data()
+except FileNotFoundError as err:
+    st.error("A required CSV file is missing from the `outputs/` folder.")
+    st.code(str(err))
+    st.stop()
 
-    # -------------------------------
-    # KPI SECTION
-    # -------------------------------
-    st.header("Business Overview")
+# ------------------------------------------------------------- sidebar
+st.sidebar.header("Filters")
 
-    col1, col2, col3, col4 = st.columns(4)
+# Default window starts in Jan 2017, when order volume becomes meaningful.
+full = monthly[monthly["month_dt"] >= "2017-01-01"]["month"].tolist()
+start, end = st.sidebar.select_slider(
+    "Month range",
+    options=full,
+    value=(full[0], full[-1]),
+)
+top_n = st.sidebar.slider("Categories to show", 5, len(categories), 10)
 
-    col1.metric("Customer Records", f"{len(customer):,}")
-    col2.metric("Monthly Records", f"{len(monthly):,}")
-    col3.metric("Product Categories", f"{len(categories):,}")
-    col4.metric("Delivery Records", f"{len(delivery):,}")
+st.sidebar.caption(
+    "Month filter applies to the Revenue tab and the KPIs. Customer and "
+    "delivery figures cover the whole dataset."
+)
 
-    st.divider()
+view = monthly[(monthly["month"] >= start) & (monthly["month"] <= end)].copy()
+view["mom_growth_pct"] = view["total_revenue"].pct_change() * 100
 
-    # -------------------------------
-    # MONTHLY REVENUE
-    # -------------------------------
-    st.header("📈 Monthly Revenue Analysis")
+# ---------------------------------------------------------------- title
+st.title("📊 E-Commerce Business Intelligence")
+st.caption(
+    "Olist Brazilian E-Commerce Public Dataset (2016-2018) | "
+    "GMV = product price + freight on delivered orders. It is not profit."
+)
 
-    st.write(
-        "Monthly business performance based on delivered orders. "
-        "GMV includes product prices and freight charges; "
-        "it is not company profit."
+# ----------------------------------------------------------------- KPIs
+total_gmv = view["total_revenue"].sum()
+total_orders = int(view["total_orders"].sum())
+aov = total_gmv / total_orders if total_orders else 0
+
+repeat_pct = float(
+    customers.loc[customers["Customer Type"].str.startswith("Repeat"), "Percentage"].iloc[0]
+)
+late = int(delivery.loc[delivery["delivery_status"] == "Late", "total_orders"].iloc[0])
+delivered_total = int(delivery["total_orders"].sum())
+late_pct = late / delivered_total * 100
+
+k1, k2, k3, k4, k5 = st.columns(5)
+k1.metric("Total GMV", fmt_money(total_gmv), help="Selected month range")
+k2.metric("Delivered orders", f"{total_orders:,}", help="Selected month range")
+k3.metric("Avg order value", f"R${aov:,.0f}", help="GMV / orders, selected range")
+k4.metric("Repeat customers", f"{repeat_pct:.1f}%", help="Whole dataset")
+k5.metric("Late deliveries", f"{late_pct:.2f}%", help="Whole dataset")
+
+st.divider()
+
+tab_rev, tab_cat, tab_cust, tab_del = st.tabs(
+    ["📈 Revenue", "🛍️ Categories", "👥 Customers", "🚚 Delivery"]
+)
+
+# -------------------------------------------------------------- revenue
+with tab_rev:
+    st.subheader("Monthly GMV and orders")
+    c1, c2 = st.columns(2)
+
+    fig = px.area(
+        view, x="month_dt", y="total_revenue",
+        labels={"month_dt": "Month", "total_revenue": "GMV (R$)"},
+        title="Monthly GMV",
     )
+    c1.plotly_chart(fig, width="stretch")
 
-    st.dataframe(monthly, use_container_width=True)
-
-    # Find suitable numeric columns for plotting
-    numeric_monthly = monthly.select_dtypes(include="number")
-
-    if not numeric_monthly.empty:
-        st.subheader("Monthly Revenue Trend")
-
-        revenue_candidates = [
-            col for col in numeric_monthly.columns
-            if "gmv" in col.lower()
-            or "revenue" in col.lower()
-            or "sales" in col.lower()
-        ]
-
-        if revenue_candidates:
-            revenue_col = revenue_candidates[0]
-            st.line_chart(monthly.set_index(monthly.columns[0])[revenue_col])
-        else:
-            st.bar_chart(numeric_monthly)
-
-    st.divider()
-
-    # -------------------------------
-    # CATEGORY PERFORMANCE
-    # -------------------------------
-    st.header("🛍️ Product Category Performance")
-
-    st.dataframe(categories, use_container_width=True)
-
-    category_candidates = [
-        col for col in categories.columns
-        if "category" in col.lower()
-        or "product" in col.lower()
-    ]
-
-    sales_candidates = [
-        col for col in categories.columns
-        if "sales" in col.lower()
-        or "revenue" in col.lower()
-        or "gmv" in col.lower()
-    ]
-
-    if category_candidates and sales_candidates:
-        category_col = category_candidates[0]
-        sales_col = sales_candidates[0]
-
-        category_plot = categories[
-            [category_col, sales_col]
-        ].dropna()
-
-        category_plot = category_plot.sort_values(
-            sales_col, ascending=False
-        ).head(10)
-
-        st.subheader("Top 10 Categories by Sales")
-
-        st.bar_chart(
-            category_plot.set_index(category_col)[sales_col]
-        )
-
-    st.divider()
-
-    # -------------------------------
-    # CUSTOMER ANALYSIS
-    # -------------------------------
-    st.header("👥 Customer Behaviour")
-
-    st.dataframe(customer, use_container_width=True)
-
-    customer_candidates = [
-        col for col in customer.columns
-        if "customer_type" in col.lower()
-        or "segment" in col.lower()
-        or "customer_segment" in col.lower()
-    ]
-
-    count_candidates = [
-        col for col in customer.columns
-        if "customer" in col.lower()
-        and ("count" in col.lower() or "total" in col.lower())
-    ]
-
-    if customer_candidates and count_candidates:
-        segment_col = customer_candidates[0]
-        count_col = count_candidates[0]
-
-        st.subheader("Customer Segmentation")
-
-        st.bar_chart(
-            customer.set_index(segment_col)[count_col]
-        )
-
-    st.divider()
-
-    # -------------------------------
-    # DELIVERY PERFORMANCE
-    # -------------------------------
-    st.header("🚚 Delivery Performance")
-
-    st.dataframe(delivery, use_container_width=True)
-
-    delivery_candidates = [
-        col for col in delivery.columns
-        if "status" in col.lower()
-        or "delivery_type" in col.lower()
-        or "performance" in col.lower()
-    ]
-
-    delivery_count_candidates = [
-        col for col in delivery.columns
-        if "count" in col.lower()
-        or "orders" in col.lower()
-    ]
-
-    if delivery_candidates and delivery_count_candidates:
-        status_col = delivery_candidates[0]
-        count_col = delivery_count_candidates[0]
-
-        st.subheader("Delivery Status")
-
-        st.bar_chart(
-            delivery.set_index(status_col)[count_col]
-        )
-
-    st.divider()
-
-    # -------------------------------
-    # DATA SOURCE
-    # -------------------------------
-    st.subheader("About the Dataset")
-
-    st.markdown(
-        """
-        - **Dataset:** Olist Brazilian E-Commerce
-        - **Period:** 2016–2018
-        - **Tools:** Python, Pandas, SQL, SQLite and Streamlit
-        - **Analysis:** Revenue, customer behaviour, category performance
-          and delivery operations
-        """
+    fig = px.bar(
+        view, x="month_dt", y="total_orders",
+        labels={"month_dt": "Month", "total_orders": "Orders"},
+        title="Monthly delivered orders",
     )
+    c2.plotly_chart(fig, width="stretch")
 
-    st.caption(
-        "This dashboard analyses historical, anonymised public dataset "
-        "records and does not represent current company performance."
-    )
+    growth = view.dropna(subset=["mom_growth_pct"])
+    if not growth.empty:
+        fig = px.bar(
+            growth, x="month_dt", y="mom_growth_pct",
+            labels={"month_dt": "Month", "mom_growth_pct": "MoM growth (%)"},
+            title="Month-over-month GMV growth",
+            color=growth["mom_growth_pct"] >= 0,
+            color_discrete_map={True: "#2e9e6b", False: "#d9534f"},
+        )
+        fig.update_layout(showlegend=False)
+        st.plotly_chart(fig, width="stretch")
 
-except FileNotFoundError as error:
-    st.error("A required CSV file could not be found.")
-    st.write(error)
+    peak = view.loc[view["total_revenue"].idxmax()]
     st.info(
-        "Please check that all four CSV files are present "
-        "inside the repository's outputs folder."
+        f"**Peak month:** {peak['month']} with {fmt_money(peak['total_revenue'])} GMV "
+        f"and {int(peak['total_orders']):,} orders (Nov 2017 is the Black Friday month). "
+        "After early 2018, GMV is broadly flat rather than still growing."
+    )
+    with st.expander("Show monthly data"):
+        st.dataframe(
+            view.drop(columns=["month_dt"]).round(2),
+            width="stretch", hide_index=True,
+        )
+
+# ----------------------------------------------------------- categories
+with tab_cat:
+    st.subheader(f"Top {top_n} product categories")
+    top = categories.sort_values("product_sales", ascending=False).head(top_n)
+
+    c1, c2 = st.columns(2)
+    fig = px.bar(
+        top.sort_values("product_sales"),
+        x="product_sales", y="category", orientation="h",
+        labels={"product_sales": "Product sales (R$)", "category": ""},
+        title="By product sales",
+    )
+    c1.plotly_chart(fig, width="stretch")
+
+    fig = px.scatter(
+        top, x="total_orders", y="average_item_price",
+        size="product_sales", text="category",
+        labels={"total_orders": "Orders", "average_item_price": "Avg item price (R$)"},
+        title="Volume vs price (bubble = sales)",
+    )
+    fig.update_traces(textposition="top center")
+    c2.plotly_chart(fig, width="stretch")
+
+    best = categories.loc[categories["product_sales"].idxmax()]
+    busiest = categories.loc[categories["total_orders"].idxmax()]
+    st.info(
+        f"**{best['category'].replace('_', ' ').title()}** earns the most "
+        f"({fmt_money(best['product_sales'])}), while "
+        f"**{busiest['category'].replace('_', ' ').title()}** gets the most orders "
+        f"({int(busiest['total_orders']):,}) at a low average price "
+        f"(R${busiest['average_item_price']:.0f})."
     )
 
-except Exception as error:
-    st.error("Dashboard encountered an error.")
-    st.write(error)
+# ------------------------------------------------------------ customers
+with tab_cust:
+    st.subheader("One-time vs repeat customers")
+    c1, c2 = st.columns([1, 1])
+
+    fig = px.pie(
+        customers, names="Customer Type", values="Customers", hole=0.5,
+        title="Customer split",
+    )
+    c1.plotly_chart(fig, width="stretch")
+
+    spend = pd.DataFrame({
+        "Customer Type": ["One-time", "Repeat"],
+        "Avg spend (R$)": [
+            NOTEBOOK_INSIGHTS["onetime_avg_spend"],
+            NOTEBOOK_INSIGHTS["repeat_avg_spend"],
+        ],
+    })
+    fig = px.bar(
+        spend, x="Customer Type", y="Avg spend (R$)", text="Avg spend (R$)",
+        title="Average spend per customer",
+    )
+    c2.plotly_chart(fig, width="stretch")
+
+    st.info(
+        f"Only **{repeat_pct:.1f}%** of customers ordered more than once, and they "
+        f"bring about **{NOTEBOOK_INSIGHTS['repeat_revenue_share']}%** of revenue. "
+        "Repeat customers spend roughly twice as much each, so even a small lift "
+        "in repeat purchases is valuable: this is the main growth opportunity."
+    )
+    st.caption("Spend and revenue-share figures come from the analysis notebook.")
+
+# ------------------------------------------------------------- delivery
+with tab_del:
+    st.subheader("Delivery performance")
+    c1, c2 = st.columns(2)
+
+    fig = px.pie(
+        delivery, names="delivery_status", values="total_orders", hole=0.5,
+        title="Late vs on-time deliveries",
+        color="delivery_status",
+        color_discrete_map={"On Time": "#2e9e6b", "Late": "#d9534f"},
+    )
+    c1.plotly_chart(fig, width="stretch")
+
+    reviews = pd.DataFrame({
+        "Delivery": ["On Time", "Late"],
+        "Avg review score": [
+            NOTEBOOK_INSIGHTS["ontime_review_score"],
+            NOTEBOOK_INSIGHTS["late_review_score"],
+        ],
+    })
+    fig = px.bar(
+        reviews, x="Delivery", y="Avg review score", text="Avg review score",
+        range_y=[0, 5], title="Average review score (1-5)",
+        color="Delivery",
+        color_discrete_map={"On Time": "#2e9e6b", "Late": "#d9534f"},
+    )
+    fig.update_layout(showlegend=False)
+    c2.plotly_chart(fig, width="stretch")
+
+    st.info(
+        f"**{late_pct:.2f}%** of delivered orders arrived after the estimated date. "
+        f"Late orders score {NOTEBOOK_INSIGHTS['late_review_score']} vs "
+        f"{NOTEBOOK_INSIGHTS['ontime_review_score']} for on-time orders. "
+        "This is an association, not proof that lateness alone causes low scores."
+    )
+
+st.divider()
+st.caption(
+    "Historical, anonymised public data. Does not represent current company "
+    "performance. Built with Python, Pandas, SQL, Plotly and Streamlit."
+)
