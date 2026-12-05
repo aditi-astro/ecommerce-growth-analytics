@@ -1,6 +1,8 @@
 # E-Commerce Business Intelligence & Growth Analytics
 
-An end-to-end e-commerce analytics project built using Python, SQL, SQLite and Streamlit to analyse business performance, customer behaviour, product categories and delivery operations.
+An end-to-end e-commerce analytics project built using Python, SQL, Pandas, Plotly and Streamlit to analyse business performance, customer behaviour, product categories and delivery operations.
+
+**Live demo:** [ecommerce-growth-analytics.streamlit.app](https://ecommerce-growth-analytics-bygds8exmbaoor537tpzh3.streamlit.app/)
 
 ## Project Overview
 
@@ -10,7 +12,10 @@ The objective is to understand sales trends, customer purchasing patterns, produ
 
 ## Dashboard Preview
 
-An interactive Streamlit dashboard provides an overview of key business metrics, sales trends, customer segmentation, product categories and delivery performance.
+An interactive Streamlit dashboard provides key business metrics (GMV, orders, average order value, repeat-customer rate and late-delivery rate) and four tabs: Revenue, Categories, Customers and Delivery. A sidebar month-range filter updates the revenue charts and KPIs.
+
+![Dashboard overview](docs/sh1.png)
+![Dashboard charts](docs/sh2.png)
 
 ## Tech Stack
 
@@ -19,8 +24,9 @@ An interactive Streamlit dashboard provides an overview of key business metrics,
 | Python | Data analysis and processing |
 | Pandas & NumPy | Data manipulation |
 | SQL | Business queries and analysis |
-| SQLite | Relational database |
+| SQLite | Relational database used to run the SQL queries |
 | Matplotlib & Seaborn | Data visualisation |
+| Plotly | Interactive charts |
 | Streamlit | Interactive dashboard |
 | Jupyter Notebook | Exploratory data analysis |
 
@@ -76,19 +82,22 @@ ecommerce-growth-analytics/
 │   └── 05_delivery_performance.sql
 │
 ├── dashboard/
-│   └── app.py
+│   └── app.py              # Streamlit dashboard (reads the CSVs in outputs/)
 │
 ├── notebooks/
-│   └── 01_data_understanding.ipynb
+│   ├── 01_data_understanding.ipynb
+│   └── 02_business_analysis.ipynb
 │
-├── outputs/
-│
-├── presentation/
+├── outputs/                # CSV results exported from the SQL analysis
+├── docs/                   # Dashboard screenshots
 │
 ├── requirements.txt
-├── .gitignore
 └── README.md
 ```
+
+## How the Dashboard Works
+
+The SQL queries and notebooks were run on the Olist dataset, and the results were exported as CSV files into `outputs/`. The dashboard reads those CSVs, so it runs without the raw dataset or a database.
 
 ## How to Run the Dashboard
 
